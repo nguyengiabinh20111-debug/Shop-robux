@@ -1,6 +1,17 @@
 import { CORS_HEADERS, jsonResponse, errorResponse } from "./utils/response.js";
 import { handleRegister, handleLogin, handleMe } from "./routes/auth.js";
-import { handleGetPackages, handleCreateOrder, handleOrderHistory } from "./routes/shop.js";
+import {
+  handleGetPackages,
+  handleCreateOrder,
+  handleOrderHistory,
+  handleCheckOrderStatus,
+  handleRobloxUser,
+  handleRobloxGamepasses,
+  handleRobloxCheckPlus,
+  handleRates,
+  handleStock,
+  handleStockDetailed
+} from "./routes/shop.js";
 
 export default {
   async fetch(request, env) {
@@ -37,6 +48,27 @@ export default {
       }
       if (method === "GET" && path === "/api/orders/history") {
         return await handleOrderHistory(request, env);
+      }
+      if (method === "GET" && path === "/api/orders/status") {
+        return await handleCheckOrderStatus(request, env);
+      }
+      if (method === "GET" && path === "/api/roblox/user") {
+        return await handleRobloxUser(request, env);
+      }
+      if (method === "GET" && path === "/api/roblox/gamepasses") {
+        return await handleRobloxGamepasses(request, env);
+      }
+      if ((method === "POST" || method === "GET") && path === "/api/roblox/check-plus") {
+        return await handleRobloxCheckPlus(request, env);
+      }
+      if (method === "GET" && path === "/api/rates") {
+        return await handleRates(request, env);
+      }
+      if (method === "GET" && path === "/api/stock") {
+        return await handleStock(request, env);
+      }
+      if (method === "GET" && path === "/api/stock/detailed") {
+        return await handleStockDetailed(request, env);
       }
 
       return errorResponse("Endpoint không tồn tại.", 404);
