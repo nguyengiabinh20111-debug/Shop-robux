@@ -1,6 +1,15 @@
 import { jsonResponse, errorResponse } from "../utils/response.js";
 import { randomHex } from "../utils/crypto.js";
-import { callShouldcareCreateOrder } from "../utils/shouldcare.js";
+import {
+  callShouldcareCreateOrder,
+  getShouldcareRates,
+  getShouldcareStock,
+  getShouldcareStockDetailed,
+  getShouldcareRobloxUser,
+  getShouldcareRobloxGamepasses,
+  checkShouldcareRobloxPlus,
+  getShouldcareOrderStatus
+} from "../utils/shouldcare.js";
 import { requireAuth } from "./auth.js";
 
 const ROBLOX_USER_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
@@ -33,7 +42,7 @@ export async function handleCreateOrder(request, env) {
   }
 
   const packageId = Number(body.package_id);
-  const robloxUsername = String(body.roblox_username || "").trim();
+  const robloxUsername = String(body.roblox_username || body.username || "").trim();
 
   if (!Number.isInteger(packageId) || packageId <= 0) {
     return errorResponse("Gói Robux không hợp lệ.", 400);
@@ -42,7 +51,6 @@ export async function handleCreateOrder(request, env) {
     return errorResponse("Tên tài khoản Roblox không hợp lệ (3–20 ký tự chữ, số hoặc gạch dưới).", 400);
   }
 
-  // Lấy thêm delivery_type nếu bảng packages có cột này
   const pkg = await env.DB.prepare(
     "SELECT id, name, robux_amount, price_vnd, delivery_type, is_active FROM packages WHERE id = ?"
   ).bind(packageId).first();
@@ -103,7 +111,6 @@ export async function handleCreateOrder(request, env) {
     `Đặt mua ${robuxAmount} Robux cho ${robloxUsername}`
   ).run();
 
-  // Gọi API nhà cung cấp shopshouldcare.com
   try {
     const providerResult = await callShouldcareCreateOrder(env, {
       package_type: pkg.delivery_type || body.package_type,
@@ -138,6 +145,7 @@ export async function handleCreateOrder(request, env) {
         roblox_username: robloxUsername,
         robux_amount: robuxAmount,
         price_vnd: priceVnd,
+        delivered_robux: providerResult.deliveredRobux,
         status: finalStatus
       },
       balance: newBalance
@@ -145,7 +153,6 @@ export async function handleCreateOrder(request, env) {
   } catch (apiErr) {
     const reason = (apiErr?.message || "Lỗi gọi API nhà cung cấp").slice(0, 180);
 
-    // Hoàn tiền lại vào ví nếu nhà cung cấp báo lỗi
     await env.DB.prepare(
       `UPDATE wallets
        SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP
@@ -193,3 +200,109 @@ export async function handleOrderHistory(request, env) {
     orders: results || []
   });
 }
+
+export async function handleCheckOrderStatus(request, env) {
+  const user = await requireAuth(request, env);
+  if (!user) {
+    return errorResponse("Vui lòng đăng nhập để kiểm tra trạng thái đơn.", 401);
+  }
+
+  const url = new URL(request.url);
+  const orderCode = (url.searchParams.get("order_code") || "").trim();
+  if (!orderCode) {
+    return errorResponse("Thiếu tham số order_code.", 400);
+  }
+
+  try {
+    const data = await getShouldcareOrderStatus(env, orderCode);
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không kiểm tra được trạng thái đơn.", 502);
+  }
+}
+
+export async function handleRobloxUser(request, env) {
+  const url = new URL(request.url);
+  const username = (url.searchParams.get("username") || "").trim();
+  if (!ROBLOX_USER_REGEX.test(username)) {
+    return errorResponse("Tên tài khoản Roblox không hợp lệ.", 400);
+  }
+
+  try {
+    const data = await getShouldcareRobloxUser(env, username);
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không tra cứu được tài khoản Roblox.", 502);
+  }
+}
+
+export async function handleRobloxGamepasses(request, env) {
+  const url = new URL(request.url);
+  const query = Object.fromEntries(url.searchParams.entries());
+  if (!query.username && !query.user_id) {
+    return errorResponse("Cần truyền username hoặc user_id để lấy Gamepass.", 400);
+  }
+
+  try {
+    const data = await getShouldcareRobloxGamepasses(env, query);
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không lấy được danh sách Gamepass.", 502);
+  }
+}
+
+export async function handleRobloxCheckPlus(request, env) {
+  const url = new URL(request.url);
+  let body = {};
+
+  if (request.method === "POST") {
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+  }
+
+  const username = String(body.username || url.searchParams.get("username") || "").trim();
+  if (!ROBLOX_USER_REGEX.test(username)) {
+    return errorResponse("Tên tài khoản Roblox không hợp lệ.", 400);
+  }
+
+  try {
+    const data = await checkShouldcareRobloxPlus(env, { ...body, username });
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không kiểm tra được điều kiện Plus.", 502);
+  }
+}
+
+export async function handleRates(request, env) {
+  const url = new URL(request.url);
+  try {
+    const data = await getShouldcareRates(env, Object.fromEntries(url.searchParams.entries()));
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không lấy được bảng giá.", 502);
+  }
+}
+
+export async function handleStock(request, env) {
+  const url = new URL(request.url);
+  try {
+    const data = await getShouldcareStock(env, Object.fromEntries(url.searchParams.entries()));
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không lấy được tồn kho.", 502);
+  }
+}
+
+export async function handleStockDetailed(request, env) {
+  const url = new URL(request.url);
+  try {
+    const data = await getShouldcareStockDetailed(env, Object.fromEntries(url.searchParams.entries()));
+    return jsonResponse({ ok: true, data });
+  } catch (err) {
+    return errorResponse(err?.message || "Không lấy được tồn kho chi tiết.", 502);
+  }
+    }
+    
