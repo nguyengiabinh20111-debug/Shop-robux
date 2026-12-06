@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nạp tiền vào ví — Robux | Community</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">RC</span>
+        <span>Robux | Community</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html" class="nav-link">Cửa hàng</a>
+        <a href="topup.html" class="nav-link active">Nạp tiền</a>
+        <a href="orders.html" class="nav-link">Đơn hàng</a>
+        <a href="login.html" class="nav-link" id="authNavLink">Tài khoản</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="max-width: 560px; padding-top: 26px; padding-bottom: 40px;">
+    <div class="panel">
+      <h1 class="section-title" style="margin-top: 0;">Nạp tiền vào ví</h1>
+      <p class="pkg-sub" id="topupAccountInfo" style="margin-bottom: 14px;">Đang kiểm tra tài khoản...</p>
+
+      <div class="alert alert-info">
+        <div><b>Mã nạp tiền riêng của bạn:</b> <span id="depositCodeText">—</span></div>
+        <div class="pkg-sub" style="margin-top: 4px;">Khi chuyển khoản/thanh toán, ghi đúng mã nạp riêng này để hệ thống/quản trị viên đối soát cộng số dư.</div>
+      </div>
+
+      <div style="margin-top: 16px;">
+        <a href="index.html" class="btn btn-outline">Quay lại cửa hàng</a>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    syncCurrentUser().then((user) => {
+      const infoEl = document.getElementById("topupAccountInfo");
+      const codeEl = document.getElementById("depositCodeText");
+      if (!user) {
+        infoEl.innerHTML = `Bạn chưa đăng nhập. Vui lòng <a href="login.html" style="text-decoration: underline;">đăng nhập</a> để xem mã nạp tiền.`;
+        return;
+      }
+      document.getElementById("authNavLink").textContent = user.username;
+      infoEl.innerHTML = `Tài khoản: <b>${user.username}</b> • Số dư hiện tại: <b style="color: var(--neon-green);">${formatVnd(user.balance)}</b>`;
+      codeEl.textContent = user.deposit_code || "—";
+    });
+  </script>
+</body>
+  </html>
+  
