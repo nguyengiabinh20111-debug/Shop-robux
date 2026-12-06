@@ -5,6 +5,9 @@ const JSON_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization"
 };
 
+const DEFAULT_SHOULDCARE_BASE = "https://shopshouldcare.com/api";
+const DEFAULT_SHOULDCARE_TOKEN = "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -34,9 +37,37 @@ export default {
 };
 
 function getUpstreamConfig(env) {
-  const base = (env.SHOULDCARE_API_BASE || "https://shopshouldcare.com/api").replace(/\/+$/, "");
-  const token = env.SHOULDCARE_API_TOKEN || "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
+  const base = (env?.SHOULDCARE_API_BASE || DEFAULT_SHOULDCARE_BASE).replace(/\/+$/, "");
+  const token = env?.SHOULDCARE_API_TOKEN || env?.ROBUX_API_KEY || DEFAULT_SHOULDCARE_TOKEN;
   return { base, token };
+}
+
+async function forwardUpstreamJson(upstreamUrl, fetchInit) {
+  try {
+    const upstreamRes = await fetch(upstreamUrl, fetchInit);
+    const text = await upstreamRes.text();
+    const contentType = upstreamRes.headers.get("content-type") || "application/json; charset=utf-8";
+
+    return new Response(text, {
+      status: upstreamRes.status,
+      headers: {
+        ...JSON_HEADERS,
+        "Content-Type": contentType
+      }
+    });
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        message: "Lỗi kết nối tới API nhà cung cấp.",
+        error: err?.message || String(err)
+      }),
+      {
+        status: 502,
+        headers: JSON_HEADERS
+      }
+    );
+  }
 }
 
 async function handleGamepassesProxy(url, env) {
@@ -50,25 +81,20 @@ async function handleGamepassesProxy(url, env) {
 
   const { base, token } = getUpstreamConfig(env);
   if (!token) {
-    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu token API nhà cung cấp." }), {
       status: 500,
       headers: JSON_HEADERS
     });
   }
 
   const upstreamUrl = `${base}/roblox/gamepasses?username=${encodeURIComponent(username)}`;
-  const upstreamRes = await fetch(upstreamUrl, {
+  return forwardUpstreamJson(upstreamUrl, {
     method: "GET",
     headers: {
       "Authorization": `Bearer ${token}`,
+      "Accept": "application/json",
       "Content-Type": "application/json"
     }
-  });
-
-  const text = await upstreamRes.text();
-  return new Response(text, {
-    status: upstreamRes.status,
-    headers: JSON_HEADERS
   });
 }
 
@@ -88,26 +114,21 @@ async function handleCheckPlusProxy(request, env) {
 
   const { base, token } = getUpstreamConfig(env);
   if (!token) {
-    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu token API nhà cung cấp." }), {
       status: 500,
       headers: JSON_HEADERS
     });
   }
 
   const upstreamUrl = `${base}/roblox/check-plus`;
-  const upstreamRes = await fetch(upstreamUrl, {
+  return forwardUpstreamJson(upstreamUrl, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${token}`,
+      "Accept": "application/json",
       "Content-Type": "application/json"
     },
     body: JSON.stringify({ username })
-  });
-
-  const text = await upstreamRes.text();
-  return new Response(text, {
-    status: upstreamRes.status,
-    headers: JSON_HEADERS
   });
 }
 
@@ -119,25 +140,20 @@ async function handleOrderCreateProxy(request, env) {
 
   const { base, token } = getUpstreamConfig(env);
   if (!token) {
-    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu token API nhà cung cấp." }), {
       status: 500,
       headers: JSON_HEADERS
     });
   }
 
   const upstreamUrl = `${base}/orders/create`;
-  const upstreamRes = await fetch(upstreamUrl, {
+  return forwardUpstreamJson(upstreamUrl, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${token}`,
+      "Accept": "application/json",
       "Content-Type": "application/json"
     },
     body: JSON.stringify(body)
-  });
-
-  const text = await upstreamRes.text();
-  return new Response(text, {
-    status: upstreamRes.status,
-    headers: JSON_HEADERS
   });
 }
