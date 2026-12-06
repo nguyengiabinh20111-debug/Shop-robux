@@ -1,79 +1,143 @@
-import { CORS_HEADERS, jsonResponse, errorResponse } from "./utils/response.js";
-import { handleRegister, handleLogin, handleMe } from "./routes/auth.js";
-import {
-  handleGetPackages,
-  handleCreateOrder,
-  handleOrderHistory,
-  handleCheckOrderStatus,
-  handleRobloxUser,
-  handleRobloxGamepasses,
-  handleRobloxCheckPlus,
-  handleRates,
-  handleStock,
-  handleStockDetailed
-} from "./routes/shop.js";
+const JSON_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+};
 
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
-
-    if (!env.DB) {
-      return errorResponse("Chưa cấu hình binding D1 (DB) trên Cloudflare Worker.", 500);
+      return new Response(null, { status: 204, headers: JSON_HEADERS });
     }
 
     const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
+    const pathname = url.pathname.replace(/\/+$/, "");
 
-    try {
-      if (method === "GET" && path === "/api/health") {
-        return jsonResponse({ ok: true, service: "robux-community-api" });
-      }
-      if (method === "POST" && path === "/api/auth/register") {
-        return await handleRegister(request, env);
-      }
-      if (method === "POST" && path === "/api/auth/login") {
-        return await handleLogin(request, env);
-      }
-      if (method === "GET" && path === "/api/auth/me") {
-        return await handleMe(request, env);
-      }
-      if (method === "GET" && path === "/api/packages") {
-        return await handleGetPackages(env);
-      }
-      if (method === "POST" && path === "/api/orders/create") {
-        return await handleCreateOrder(request, env);
-      }
-      if (method === "GET" && path === "/api/orders/history") {
-        return await handleOrderHistory(request, env);
-      }
-      if (method === "GET" && path === "/api/orders/status") {
-        return await handleCheckOrderStatus(request, env);
-      }
-      if (method === "GET" && path === "/api/roblox/user") {
-        return await handleRobloxUser(request, env);
-      }
-      if (method === "GET" && path === "/api/roblox/gamepasses") {
-        return await handleRobloxGamepasses(request, env);
-      }
-      if ((method === "POST" || method === "GET") && path === "/api/roblox/check-plus") {
-        return await handleRobloxCheckPlus(request, env);
-      }
-      if (method === "GET" && path === "/api/rates") {
-        return await handleRates(request, env);
-      }
-      if (method === "GET" && path === "/api/stock") {
-        return await handleStock(request, env);
-      }
-      if (method === "GET" && path === "/api/stock/detailed") {
-        return await handleStockDetailed(request, env);
-      }
-
-      return errorResponse("Endpoint không tồn tại.", 404);
-    } catch (err) {
-      return errorResponse("Lỗi hệ thống máy chủ: " + (err?.message || "Unknown error"), 500);
+    if (pathname === "/api/roblox/gamepasses" && request.method === "GET") {
+      return handleGamepassesProxy(url, env);
     }
+
+    if (pathname === "/api/roblox/check-plus" && request.method === "POST") {
+      return handleCheckPlusProxy(request, env);
+    }
+
+    if (pathname === "/api/orders/create" && request.method === "POST") {
+      return handleOrderCreateProxy(request, env);
+    }
+
+    return new Response(JSON.stringify({ ok: false, message: "Route không tồn tại." }), {
+      status: 404,
+      headers: JSON_HEADERS
+    });
   }
 };
+
+function getUpstreamConfig(env) {
+  const base = (env.SHOULDCARE_API_BASE || "https://shopshouldcare.com/api").replace(/\/+$/, "");
+  const token = env.SHOULDCARE_API_TOKEN || "";
+  return { base, token };
+}
+
+async function handleGamepassesProxy(url, env) {
+  const username = (url.searchParams.get("username") || "").trim();
+  if (!username) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu tham số username." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const { base, token } = getUpstreamConfig(env);
+  if (!token) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+      status: 500,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const upstreamUrl = `${base}/roblox/gamepasses?username=${encodeURIComponent(username)}`;
+  const upstreamRes = await fetch(upstreamUrl, {
+    method: "GET",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    }
+  });
+
+  const text = await upstreamRes.text();
+  return new Response(text, {
+    status: upstreamRes.status,
+    headers: JSON_HEADERS
+  });
+}
+
+async function handleCheckPlusProxy(request, env) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const username = String(body.username || "").trim();
+  if (!username) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu username Roblox." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const { base, token } = getUpstreamConfig(env);
+  if (!token) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+      status: 500,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const upstreamUrl = `${base}/roblox/check-plus`;
+  const upstreamRes = await fetch(upstreamUrl, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ username })
+  });
+
+  const text = await upstreamRes.text();
+  return new Response(text, {
+    status: upstreamRes.status,
+    headers: JSON_HEADERS
+  });
+}
+
+async function handleOrderCreateProxy(request, env) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const { base, token } = getUpstreamConfig(env);
+  if (!token) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu cấu hình SHOULDCARE_API_TOKEN trên Worker." }), {
+      status: 500,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const upstreamUrl = `${base}/orders/create`;
+  const upstreamRes = await fetch(upstreamUrl, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+
+  const text = await upstreamRes.text();
+  return new Response(text, {
+    status: upstreamRes.status,
+    headers: JSON_HEADERS
+  });
+}
