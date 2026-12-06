@@ -35,7 +35,7 @@ export default {
 
 function getUpstreamConfig(env) {
   const base = (env.SHOULDCARE_API_BASE || "https://shopshouldcare.com/api").replace(/\/+$/, "");
-  const token = env.SHOULDCARE_API_TOKEN || "";
+  const token = env.SHOULDCARE_API_TOKEN || "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
   return { base, token };
 }
 
