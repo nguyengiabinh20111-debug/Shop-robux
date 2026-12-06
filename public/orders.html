@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lịch sử đơn hàng — Robux | Community</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">RC</span>
+        <span>Robux | Community</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html" class="nav-link">Cửa hàng</a>
+        <a href="topup.html" class="nav-link">Nạp tiền</a>
+        <a href="orders.html" class="nav-link active">Đơn hàng</a>
+        <a href="login.html" class="nav-link" id="authNavLink">Tài khoản</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding-top: 24px; padding-bottom: 40px;">
+    <div class="panel">
+      <h1 class="section-title" style="margin-top: 0;">Đơn hàng của bạn</h1>
+      <div id="ordersStatus" class="pkg-sub" style="margin-bottom: 12px;">Đang tải...</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mã đơn</th>
+              <th>Roblox</th>
+              <th>Robux</th>
+              <th>Giá tiền</th>
+              <th>Trạng thái</th>
+              <th>Ghi chú</th>
+            </tr>
+          </thead>
+          <tbody id="ordersBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    async function loadOrders() {
+      const statusEl = document.getElementById("ordersStatus");
+      const tbody = document.getElementById("ordersBody");
+
+      if (!getToken()) {
+        statusEl.innerHTML = `Bạn chưa đăng nhập. Vui lòng <a href="login.html" style="text-decoration: underline;">đăng nhập</a> để xem đơn hàng.`;
+        return;
+      }
+
+      try {
+        const data = await apiRequest("/api/orders/history", { method: "GET" });
+        const list = data.orders || [];
+        statusEl.textContent = `Tổng số đơn gần đây: ${list.length}`;
+
+        if (list.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="6" class="pkg-sub">Chưa có đơn hàng nào.</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = list.map((o) => {
+          const isDone = o.status === "completed";
+          const badgeClass = isDone ? "badge-completed" : "badge-pending";
+          const statusLabel = isDone ? "Hoàn tất" : "Đang xử lý";
+          return `
+            <tr>
+              <td><b>${o.order_code}</b></td>
+              <td>${o.roblox_username}</td>
+              <td>${Number(o.robux_amount).toLocaleString("vi-VN")} R$</td>
+              <td>${formatVnd(o.price_vnd)}</td>
+              <td><span class="badge ${badgeClass}">${statusLabel}</span></td>
+              <td class="pkg-sub">${o.note || ""}</td>
+            </tr>
+          `;
+        }).join("");
+      } catch (err) {
+        statusEl.innerHTML = `<span style="color: #fca5a5;">${err.message}</span>`;
+      }
+    }
+
+    syncCurrentUser().then((u) => {
+      if (u) document.getElementById("authNavLink").textContent = u.username;
+    });
+    loadOrders();
+  </script>
+</body>
+</html>
