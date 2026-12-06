@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cửa hàng Robux — Robux | Community</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">RC</span>
+        <span>Robux | Community</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html" class="nav-link active">Cửa hàng</a>
+        <a href="topup.html" class="nav-link">Nạp tiền</a>
+        <a href="orders.html" class="nav-link">Đơn hàng</a>
+        <a href="login.html" class="nav-link" id="authNavLink">Tài khoản</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="padding-bottom: 44px;">
+    <section class="hero">
+      <div class="hero-card">
+        <div>
+          <h1 class="hero-title">Mua Robux nhanh &amp; minh bạch</h1>
+          <p class="hero-sub">Chọn gói Robux, nhập tên tài khoản Roblox và thanh toán trực tiếp từ số dư ví.</p>
+        </div>
+        <div class="wallet-pill">
+          <div class="wallet-label" id="walletUserLabel">Chưa đăng nhập</div>
+          <div class="wallet-amount" id="walletBalanceText">0đ</div>
+        </div>
+      </div>
+    </section>
+
+    <h2 class="section-title">Danh sách gói Robux</h2>
+    <div class="grid-packages" id="packagesGrid"></div>
+
+    <section class="panel" style="max-width: 560px;">
+      <h2 class="section-title" style="margin-top: 0;">Thông tin đặt hàng</h2>
+      <form id="orderForm">
+        <div class="form-group">
+          <label class="form-label">Gói đã chọn</label>
+          <div class="pkg-sub" id="selectedPackageSummary">Chưa chọn gói nào</div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="robloxUsername">Tên tài khoản Roblox</label>
+          <input
+            type="text"
+            id="robloxUsername"
+            class="form-input"
+            placeholder="Ví dụ: Quideptrai65"
+            required
+          />
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="orderSubmitBtn">Tạo đơn hàng</button>
+        <div id="orderMessage"></div>
+      </form>
+    </section>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    let packagesList = [];
+    let selectedPackage = null;
+
+    function updateWalletUI(user) {
+      const labelEl = document.getElementById("walletUserLabel");
+      const balEl = document.getElementById("walletBalanceText");
+      const navAuth = document.getElementById("authNavLink");
+
+      if (user) {
+        labelEl.textContent = `Ví: ${user.username}`;
+        balEl.textContent = formatVnd(user.balance);
+        navAuth.textContent = user.username;
+      } else {
+        labelEl.textContent = "Chưa đăng nhập";
+        balEl.textContent = "0đ";
+        navAuth.textContent = "Tài khoản";
+      }
+    }
+
+    function renderSelectedSummary() {
+      const el = document.getElementById("selectedPackageSummary");
+      if (!selectedPackage) {
+        el.textContent = "Chưa chọn gói nào";
+        return;
+      }
+      el.innerHTML = `<b>${selectedPackage.name}</b> — <b>${Number(selectedPackage.robux_amount).toLocaleString("vi-VN")} Robux</b> (${formatVnd(selectedPackage.price_vnd)})`;
+    }
+
+    function renderPackages() {
+      const grid = document.getElementById("packagesGrid");
+      grid.innerHTML = "";
+
+      packagesList.forEach((pkg) => {
+        const card = document.createElement("div");
+        card.className = "pkg-card" + (selectedPackage && selectedPackage.id === pkg.id ? " selected" : "");
+        card.innerHTML = `
+          <div>
+            <div class="pkg-name">${pkg.name || "Gói Robux"}</div>
+            <div class="pkg-robux">${Number(pkg.robux_amount).toLocaleString("vi-VN")} R$</div>
+            <div class="pkg-sub">Giao qua hệ thống / hỗ trợ</div>
+          </div>
+          <div class="pkg-price">${formatVnd(pkg.price_vnd)}</div>
+        `;
+        card.addEventListener("click", () => {
+          selectedPackage = pkg;
+          renderPackages();
+          renderSelectedSummary();
+        });
+        grid.appendChild(card);
+      });
+    }
+
+    async function loadPackages() {
+      try {
+        const data = await apiRequest("/api/packages", { method: "GET" });
+        if (Array.isArray(data.packages) && data.packages.length > 0) {
+          packagesList = data.packages;
+        } else {
+          packagesList = APP_CONFIG.defaultPackages;
+        }
+      } catch {
+        packagesList = APP_CONFIG.defaultPackages;
+      }
+      selectedPackage = packagesList[0] || null;
+      renderPackages();
+      renderSelectedSummary();
+    }
+
+    document.getElementById("orderForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msgEl = document.getElementById("orderMessage");
+      const btn = document.getElementById("orderSubmitBtn");
+      msgEl.innerHTML = "";
+
+      if (!getToken()) {
+        msgEl.innerHTML = `<div class="alert alert-error">Bạn cần <a href="login.html" style="text-decoration: underline;">đăng nhập</a> trước khi đặt đơn.</div>`;
+        return;
+      }
+      if (!selectedPackage) {
+        msgEl.innerHTML = `<div class="alert alert-error">Vui lòng chọn một gói Robux.</div>`;
+        return;
+      }
+
+      const robloxUsername = document.getElementById("robloxUsername").value.trim();
+      btn.disabled = true;
+
+      try {
+        const res = await apiRequest("/api/orders/create", {
+          method: "POST",
+          body: JSON.stringify({
+            package_id: selectedPackage.id,
+            roblox_username: robloxUsername
+          })
+        });
+
+        const cachedUser = JSON.parse(localStorage.getItem("rc_user") || "null");
+        if (cachedUser && typeof res.balance === "number") {
+          cachedUser.balance = res.balance;
+          localStorage.setItem("rc_user", JSON.stringify(cachedUser));
+          updateWalletUI(cachedUser);
+        }
+
+        msgEl.innerHTML = `<div class="alert alert-info">Tạo đơn <b>${res.order.order_code}</b> thành công (${res.order.robux_amount} Robux cho <b>${res.order.roblox_username}</b>). Xem tại <a href="orders.html" style="text-decoration: underline;">Đơn hàng</a>.</div>`;
+        document.getElementById("robloxUsername").value = "";
+      } catch (err) {
+        msgEl.innerHTML = `<div class="alert alert-error">${err.message}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const initialCached = JSON.parse(localStorage.getItem("rc_user") || "null");
+    if (initialCached) updateWalletUI(initialCached);
+    loadPackages();
+    syncCurrentUser().then((u) => {
+      if (u) updateWalletUI(u);
+    });
+  </script>
+</body>
+</html>
