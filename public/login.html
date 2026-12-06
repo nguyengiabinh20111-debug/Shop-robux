@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng nhập &amp; Đăng ký — Robux | Community</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-badge">RC</span>
+        <span>Robux | Community</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html" class="nav-link">Cửa hàng</a>
+        <a href="topup.html" class="nav-link">Nạp tiền</a>
+        <a href="orders.html" class="nav-link">Đơn hàng</a>
+        <a href="login.html" class="nav-link active" id="authNavLink">Tài khoản</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" style="max-width: 480px; padding-top: 28px; padding-bottom: 44px;">
+    <div class="panel" id="guestBox">
+      <div style="display: flex; gap: 8px; margin-bottom: 18px;">
+        <button type="button" class="btn btn-primary" id="tabLoginBtn">Đăng nhập</button>
+        <button type="button" class="btn btn-outline" style="width: 100%;" id="tabRegisterBtn">Đăng ký</button>
+      </div>
+
+      <form id="authForm">
+        <div class="form-group">
+          <label class="form-label" for="usernameInput">Tên đăng nhập</label>
+          <input
+            type="text"
+            id="usernameInput"
+            class="form-input"
+            placeholder="3–20 ký tự: chữ, số, _"
+            required
+          />
+        </div>
+
+        <div class="form-group" id="emailGroup" style="display: none;">
+          <label class="form-label" for="emailInput">Email (không bắt buộc)</label>
+          <input
+            type="email"
+            id="emailInput"
+            class="form-input"
+            placeholder="ban@example.com"
+          />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="passwordInput">Mật khẩu</label>
+          <input
+            type="password"
+            id="passwordInput"
+            class="form-input"
+            placeholder="Tối thiểu 6 ký tự"
+            required
+          />
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="submitAuthBtn">Đăng nhập</button>
+        <div id="authMessage"></div>
+      </form>
+    </div>
+
+    <div class="panel" id="loggedInBox" style="display: none;">
+      <h1 class="section-title" style="margin-top: 0;">Thông tin tài khoản</h1>
+      <p class="pkg-sub" id="profileInfo" style="margin-bottom: 14px;"></p>
+      <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="index.html" class="btn btn-primary" style="width: auto; flex: 1;">Vào cửa hàng</a>
+        <button type="button" class="btn btn-outline" id="logoutBtn">Đăng xuất</button>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    let mode = "login";
+    const tabLoginBtn = document.getElementById("tabLoginBtn");
+    const tabRegisterBtn = document.getElementById("tabRegisterBtn");
+    const emailGroup = document.getElementById("emailGroup");
+    const submitBtn = document.getElementById("submitAuthBtn");
+    const msgEl = document.getElementById("authMessage");
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      msgEl.innerHTML = "";
+      if (mode === "login") {
+        tabLoginBtn.className = "btn btn-primary";
+        tabRegisterBtn.className = "btn btn-outline";
+        tabRegisterBtn.style.width = "100%";
+        tabLoginBtn.style.width = "";
+        emailGroup.style.display = "none";
+        submitBtn.textContent = "Đăng nhập";
+      } else {
+        tabRegisterBtn.className = "btn btn-primary";
+        tabLoginBtn.className = "btn btn-outline";
+        tabLoginBtn.style.width = "100%";
+        tabRegisterBtn.style.width = "";
+        emailGroup.style.display = "block";
+        submitBtn.textContent = "Đăng ký tài khoản";
+      }
+    }
+
+    function showLoggedIn(user) {
+      document.getElementById("guestBox").style.display = "none";
+      document.getElementById("loggedInBox").style.display = "block";
+      document.getElementById("authNavLink").textContent = user.username;
+      document.getElementById("profileInfo").innerHTML = `
+        Tên tài khoản: <b>${user.username}</b><br/>
+        Mã nạp riêng: <b>${user.deposit_code || "—"}</b><br/>
+        Số dư ví: <b style="color: var(--neon-green);">${formatVnd(user.balance)}</b>
+      `;
+    }
+
+    tabLoginBtn.addEventListener("click", () => setMode("login"));
+    tabRegisterBtn.addEventListener("click", () => setMode("register"));
+
+    document.getElementById("authForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      msgEl.innerHTML = "";
+      submitBtn.disabled = true;
+
+      const username = document.getElementById("usernameInput").value.trim();
+      const password = document.getElementById("passwordInput").value;
+      const email = document.getElementById("emailInput").value.trim();
+
+      try {
+        const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/register";
+        const payload = mode === "login"
+          ? { username, password }
+          : { username, password, email: email || undefined };
+
+        const data = await apiRequest(endpoint, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+
+        setSession(data.token, data.user);
+        showLoggedIn(data.user);
+      } catch (err) {
+        msgEl.innerHTML = `<div class="alert alert-error">${err.message}</div>`;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", () => {
+      clearSession();
+      location.reload();
+    });
+
+    syncCurrentUser().then((user) => {
+      if (user) showLoggedIn(user);
+    });
+  </script>
+</body>
+</html>
