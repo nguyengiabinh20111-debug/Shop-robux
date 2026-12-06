@@ -5,7 +5,7 @@ const JSON_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization"
 };
 
-const DEFAULT_SHOULDCARE_BASE = "https://shopshouldcare.com/api";
+const DEFAULT_SHOULDCARE_BASE = "https://shopshouldcare.com/api/v1";
 const DEFAULT_SHOULDCARE_TOKEN = "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
 
 export default {
