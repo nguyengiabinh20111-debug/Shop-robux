@@ -8,8 +8,10 @@ const JSON_HEADERS = {
 const DEFAULT_SHOULDCARE_BASE = "https://shopshouldcare.com/api/v1";
 const DEFAULT_SHOULDCARE_TOKEN = "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
 const DEFAULT_ADMIN_TOPUP_KEY = "miyano_topup_secret_2026";
+const DEFAULT_JWT_SECRET = "miyano_jwt_secret_2026";
 
 const memoryStore = globalThis.__MIYANO_SHOP_STORE__ || {
+  usersByUsername: {},
   balances: {},
   ordersByCode: {},
   completedQueue: [],
@@ -17,53 +19,245 @@ const memoryStore = globalThis.__MIYANO_SHOP_STORE__ || {
 };
 globalThis.__MIYANO_SHOP_STORE__ = memoryStore;
 
-export default {
-  async fetch(request, env) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: JSON_HEADERS });
-    }
+async function ensureUsersTable(env) {
+  if (!env?.DB) return;
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      email TEXT DEFAULT '',
+      password_hash TEXT NOT NULL,
+      deposit_code TEXT NOT NULL,
+      balance INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run();
+}
 
-    const url = new URL(request.url);
-    const pathname = url.pathname.replace(/\/+$/, "");
+async function sha256Hex(text) {
+  const enc = new TextEncoder();
+  const buf = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
-    if (pathname === "/api/roblox/gamepasses" && request.method === "GET") {
-      return handleGamepassesProxy(url, env);
-    }
+function toBase64Url(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 
-    if (pathname === "/api/roblox/check-plus" && request.method === "POST") {
-      return handleCheckPlusProxy(request, env);
-    }
+function fromBase64Url(b64) {
+  const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
 
-    if (pathname === "/api/orders/create" && request.method === "POST") {
-      return handleOrderCreateProxy(request, env);
-    }
+async function signToken(payloadObj, env) {
+  const secret = env?.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const headerB64 = toBase64Url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payloadB64 = toBase64Url(
+    JSON.stringify({ ...payloadObj, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 })
+  );
+  const unsigned = `${headerB64}.${payloadB64}`;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(unsigned));
+  const sigB64 = toBase64Url(String.fromCharCode(...new Uint8Array(sigBuf)));
+  return `${unsigned}.${sigB64}`;
+}
 
-    if (pathname === "/api/orders/status" && request.method === "GET") {
-      return handleOrderStatusProxy(url, env);
-    }
+async function verifyToken(token, env) {
+  if (!token) return null;
+  const parts = String(token).split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const secret = env?.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+  const normSig = sigB64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normSig.length % 4 === 0 ? "" : "=".repeat(4 - (normSig.length % 4));
+  const bin = atob(normSig + pad);
+  const sigBytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) sigBytes[i] = bin.charCodeAt(i);
 
-    if (pathname === "/api/webhooks/shouldcare" && request.method === "POST") {
-      return handleShouldCareWebhook(request, env);
-    }
+  const ok = await crypto.subtle.verify(
+    "HMAC",
+    key,
+    sigBytes,
+    new TextEncoder().encode(`${headerB64}.${payloadB64}`)
+  );
+  if (!ok) return null;
 
-    if (pathname === "/api/admin/topup" && request.method === "POST") {
-      return handleAdminTopup(request, env);
-    }
+  const payload = JSON.parse(fromBase64Url(payloadB64));
+  if (!payload.exp || Date.now() > payload.exp) return null;
+  return payload;
+}
 
-    if (pathname === "/api/bot/completed-orders" && request.method === "GET") {
-      return handleGetCompletedOrdersForBot(request, env);
-    }
+function makeDepositCode(username) {
+  const clean = username.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) || "USER";
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `MYN${clean}${rand}`;
+}
 
-    if (pathname === "/api/bot/completed-orders/ack" && request.method === "POST") {
-      return handleAckCompletedOrder(request, env);
-    }
+function sanitizeUser(row) {
+  if (!row) return null;
+  return {
+    username: row.username,
+    email: row.email || "",
+    deposit_code: row.deposit_code,
+    balance: Number(row.balance || 0)
+  };
+}
 
-    return new Response(JSON.stringify({ ok: false, message: "Route không tồn tại." }), {
+async function findUserByUsername(env, username) {
+  const key = username.toLowerCase();
+  if (env?.DB) {
+    await ensureUsersTable(env);
+    const row = await env.DB
+      .prepare("SELECT username, email, password_hash, deposit_code, balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1")
+      .bind(username)
+      .first();
+    if (row) return row;
+  }
+  return memoryStore.usersByUsername[key] || null;
+}
+
+async function handleAuthRegister(request, env) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const username = String(body.username || "").trim();
+  const email = String(body.email || "").trim();
+  const password = String(body.password || "");
+
+  if (username.length < 3) {
+    return new Response(JSON.stringify({ ok: false, message: "Tên đăng nhập tối thiểu 3 ký tự." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+  if (password.length < 4) {
+    return new Response(JSON.stringify({ ok: false, message: "Mật khẩu tối thiểu 4 ký tự." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const existed = await findUserByUsername(env, username);
+  if (existed) {
+    return new Response(JSON.stringify({ ok: false, message: "Tên đăng nhập đã tồn tại." }), {
+      status: 409,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const passwordHash = await sha256Hex(password);
+  const depositCode = makeDepositCode(username);
+  const userRecord = {
+    username,
+    email,
+    password_hash: passwordHash,
+    deposit_code: depositCode,
+    balance: 0
+  };
+
+  if (env?.DB) {
+    await ensureUsersTable(env);
+    await env.DB
+      .prepare("INSERT INTO users (username, email, password_hash, deposit_code, balance) VALUES (?, ?, ?, ?, 0)")
+      .bind(username, email, passwordHash, depositCode)
+      .run();
+  }
+  memoryStore.usersByUsername[username.toLowerCase()] = userRecord;
+
+  const token = await signToken({ username }, env);
+  return new Response(
+    JSON.stringify({ ok: true, token, user: sanitizeUser(userRecord) }),
+    { status: 201, headers: JSON_HEADERS }
+  );
+}
+
+async function handleAuthLogin(request, env) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const username = String(body.username || "").trim();
+  const password = String(body.password || "");
+
+  if (!username || !password) {
+    return new Response(JSON.stringify({ ok: false, message: "Vui lòng nhập tên đăng nhập và mật khẩu." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const userRecord = await findUserByUsername(env, username);
+  if (!userRecord) {
+    return new Response(JSON.stringify({ ok: false, message: "Tài khoản không tồn tại." }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const passwordHash = await sha256Hex(password);
+  if (passwordHash !== userRecord.password_hash) {
+    return new Response(JSON.stringify({ ok: false, message: "Sai mật khẩu." }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const token = await signToken({ username: userRecord.username }, env);
+  return new Response(
+    JSON.stringify({ ok: true, token, user: sanitizeUser(userRecord) }),
+    { status: 200, headers: JSON_HEADERS }
+  );
+}
+
+async function handleAuthMe(request, env) {
+  const authHeader = request.headers.get("Authorization") || "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  const payload = await verifyToken(token, env);
+  if (!payload?.username) {
+    return new Response(JSON.stringify({ ok: false, message: "Chưa đăng nhập hoặc phiên hết hạn." }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const userRecord = await findUserByUsername(env, payload.username);
+  if (!userRecord) {
+    return new Response(JSON.stringify({ ok: false, message: "Không tìm thấy tài khoản." }), {
       status: 404,
       headers: JSON_HEADERS
     });
   }
-};
+
+  return new Response(
+    JSON.stringify({ ok: true, user: sanitizeUser(userRecord) }),
+    { status: 200, headers: JSON_HEADERS }
+  );
+}
 
 function getUpstreamConfig(env) {
   const base = (env?.SHOULDCARE_API_BASE || DEFAULT_SHOULDCARE_BASE).replace(/\/+$/, "");
@@ -148,22 +342,29 @@ async function queueCompletedOrderForBot(env, orderResult) {
 async function addBalanceToStore(env, username, amount) {
   const key = username.toLowerCase();
 
-  // Nếu có binding D1 (env.DB) với bảng users(username, balance) thì cập nhật trực tiếp
   if (env?.DB) {
-    try {
-      const row = await env.DB
-        .prepare("SELECT balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1")
-        .bind(username)
-        .first();
-      if (row) {
-        const newBalance = Number(row.balance || 0) + amount;
-        await env.DB
-          .prepare("UPDATE users SET balance = ? WHERE LOWER(username) = LOWER(?)")
-          .bind(newBalance, username)
-          .run();
-        return newBalance;
+    await ensureUsersTable(env);
+    const row = await env.DB
+      .prepare("SELECT balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1")
+      .bind(username)
+      .first();
+    if (row) {
+      const newBalance = Number(row.balance || 0) + amount;
+      await env.DB
+        .prepare("UPDATE users SET balance = ? WHERE LOWER(username) = LOWER(?)")
+        .bind(newBalance, username)
+        .run();
+      if (memoryStore.usersByUsername[key]) {
+        memoryStore.usersByUsername[key].balance = newBalance;
       }
-    } catch (_) {}
+      return newBalance;
+    }
+  }
+
+  if (memoryStore.usersByUsername[key]) {
+    const newBalance = Number(memoryStore.usersByUsername[key].balance || 0) + amount;
+    memoryStore.usersByUsername[key].balance = newBalance;
+    return newBalance;
   }
 
   let currentBal = 0;
@@ -255,7 +456,66 @@ async function handleAckCompletedOrder(request, env) {
   }
 
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
-}
+                    }
+      export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: JSON_HEADERS });
+    }
+
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, "");
+
+    if (pathname === "/api/auth/register" && request.method === "POST") {
+      return handleAuthRegister(request, env);
+    }
+
+    if (pathname === "/api/auth/login" && request.method === "POST") {
+      return handleAuthLogin(request, env);
+    }
+
+    if (pathname === "/api/auth/me" && request.method === "GET") {
+      return handleAuthMe(request, env);
+    }
+
+    if (pathname === "/api/roblox/gamepasses" && request.method === "GET") {
+      return handleGamepassesProxy(url, env);
+    }
+
+    if (pathname === "/api/roblox/check-plus" && request.method === "POST") {
+      return handleCheckPlusProxy(request, env);
+    }
+
+    if (pathname === "/api/orders/create" && request.method === "POST") {
+      return handleOrderCreateProxy(request, env);
+    }
+
+    if (pathname === "/api/orders/status" && request.method === "GET") {
+      return handleOrderStatusProxy(url, env);
+    }
+
+    if (pathname === "/api/webhooks/shouldcare" && request.method === "POST") {
+      return handleShouldCareWebhook(request, env);
+    }
+
+    if (pathname === "/api/admin/topup" && request.method === "POST") {
+      return handleAdminTopup(request, env);
+    }
+
+    if (pathname === "/api/bot/completed-orders" && request.method === "GET") {
+      return handleGetCompletedOrdersForBot(request, env);
+    }
+
+    if (pathname === "/api/bot/completed-orders/ack" && request.method === "POST") {
+      return handleAckCompletedOrder(request, env);
+    }
+
+    return new Response(JSON.stringify({ ok: false, message: "Route không tồn tại." }), {
+      status: 404,
+      headers: JSON_HEADERS
+    });
+  }
+};
 
 async function forwardUpstreamJson(upstreamUrl, fetchInit) {
   try {
@@ -537,5 +797,5 @@ async function handleShouldCareWebhook(request, env) {
       headers: JSON_HEADERS
     }
   );
-}
-  
+      }
+                         
