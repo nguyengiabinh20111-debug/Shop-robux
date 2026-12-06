@@ -2,11 +2,20 @@ const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-ShouldCare-Signature, X-ShouldCare-Event"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Key, X-ShouldCare-Signature, X-ShouldCare-Event"
 };
 
 const DEFAULT_SHOULDCARE_BASE = "https://shopshouldcare.com/api/v1";
 const DEFAULT_SHOULDCARE_TOKEN = "shouldcare_pmrhv9ZZV7t38VcuzB2br6DtH0lVzNH0TtpD";
+const DEFAULT_ADMIN_TOPUP_KEY = "miyano_topup_secret_2026";
+
+const memoryStore = globalThis.__MIYANO_SHOP_STORE__ || {
+  balances: {},
+  ordersByCode: {},
+  completedQueue: [],
+  notifiedCodes: {}
+};
+globalThis.__MIYANO_SHOP_STORE__ = memoryStore;
 
 export default {
   async fetch(request, env) {
@@ -37,6 +46,18 @@ export default {
       return handleShouldCareWebhook(request, env);
     }
 
+    if (pathname === "/api/admin/topup" && request.method === "POST") {
+      return handleAdminTopup(request, env);
+    }
+
+    if (pathname === "/api/bot/completed-orders" && request.method === "GET") {
+      return handleGetCompletedOrdersForBot(request, env);
+    }
+
+    if (pathname === "/api/bot/completed-orders/ack" && request.method === "POST") {
+      return handleAckCompletedOrder(request, env);
+    }
+
     return new Response(JSON.stringify({ ok: false, message: "Route không tồn tại." }), {
       status: 404,
       headers: JSON_HEADERS
@@ -48,6 +69,192 @@ function getUpstreamConfig(env) {
   const base = (env?.SHOULDCARE_API_BASE || DEFAULT_SHOULDCARE_BASE).replace(/\/+$/, "");
   const token = env?.SHOULDCARE_API_TOKEN || env?.ROBUX_API_KEY || DEFAULT_SHOULDCARE_TOKEN;
   return { base, token };
+}
+
+function checkAdminKey(request, env) {
+  const expected = env?.ADMIN_TOPUP_KEY || DEFAULT_ADMIN_TOPUP_KEY;
+  const provided = request.headers.get("X-Admin-Key") || "";
+  return provided === expected;
+}
+
+function resolvePackageLabel(body, is120h) {
+  if (body?.package_label) return String(body.package_label).trim();
+  const channel = String(body?.channel || "").trim();
+  const mapByChannel = {
+    volienCk: "Robux Vô Liền (Chuyển khoản)",
+    h120Ck: "Robux 120h (Chuyển khoản)",
+    volienThe: "Robux Vô Liền (Nạp thẻ)",
+    h120The: "Robux 120h (Nạp thẻ)"
+  };
+  if (mapByChannel[channel]) return mapByChannel[channel];
+  return is120h ? "Robux 120h" : "Robux Vô Liền";
+}
+
+async function saveOrderMeta(env, code, meta) {
+  if (!code) return;
+  memoryStore.ordersByCode[code] = meta;
+  if (env?.SHOP_KV) {
+    await env.SHOP_KV.put(`order_meta:${code}`, JSON.stringify(meta));
+  }
+}
+
+async function getOrderMeta(env, code) {
+  if (!code) return null;
+  if (memoryStore.ordersByCode[code]) return memoryStore.ordersByCode[code];
+  if (env?.SHOP_KV) {
+    const raw = await env.SHOP_KV.get(`order_meta:${code}`);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        memoryStore.ordersByCode[code] = parsed;
+        return parsed;
+      } catch (_) {}
+    }
+  }
+  return null;
+}
+
+async function queueCompletedOrderForBot(env, orderResult) {
+  const code = String(orderResult.order_code || "").trim();
+  if (!code) return;
+
+  if (memoryStore.notifiedCodes[code]) return;
+  if (env?.SHOP_KV && (await env.SHOP_KV.get(`notified_order:${code}`))) {
+    memoryStore.notifiedCodes[code] = true;
+    return;
+  }
+
+  const meta = await getOrderMeta(env, code);
+  const entry = {
+    ...meta,
+    ...orderResult,
+    package_label:
+      orderResult.package_label ||
+      meta?.package_label ||
+      (String(orderResult.package_type || meta?.package_type || "").toLowerCase() === "120h"
+        ? "Robux 120h"
+        : "Robux Vô Liền"),
+    price_vnd: Number(orderResult.price || orderResult.price_vnd || meta?.price_vnd || 0),
+    purchased_at: meta?.purchased_at || orderResult.purchased_at || null,
+    completed_at: orderResult.timestamp || new Date().toISOString()
+  };
+
+  const exists = memoryStore.completedQueue.some((item) => item.order_code === code);
+  if (!exists) {
+    memoryStore.completedQueue.push(entry);
+  }
+}
+
+async function addBalanceToStore(env, username, amount) {
+  const key = username.toLowerCase();
+
+  // Nếu có binding D1 (env.DB) với bảng users(username, balance) thì cập nhật trực tiếp
+  if (env?.DB) {
+    try {
+      const row = await env.DB
+        .prepare("SELECT balance FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1")
+        .bind(username)
+        .first();
+      if (row) {
+        const newBalance = Number(row.balance || 0) + amount;
+        await env.DB
+          .prepare("UPDATE users SET balance = ? WHERE LOWER(username) = LOWER(?)")
+          .bind(newBalance, username)
+          .run();
+        return newBalance;
+      }
+    } catch (_) {}
+  }
+
+  let currentBal = 0;
+  if (env?.SHOP_KV) {
+    currentBal = Number((await env.SHOP_KV.get(`bal:${key}`)) || 0);
+  } else {
+    currentBal = Number(memoryStore.balances[key] || 0);
+  }
+
+  const newBalance = currentBal + amount;
+  if (env?.SHOP_KV) {
+    await env.SHOP_KV.put(`bal:${key}`, String(newBalance));
+  } else {
+    memoryStore.balances[key] = newBalance;
+  }
+  return newBalance;
+}
+
+async function handleAdminTopup(request, env) {
+  if (!checkAdminKey(request, env)) {
+    return new Response(JSON.stringify({ ok: false, message: "Sai X-Admin-Key." }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const username = String(body.username || "").trim();
+  const amount = Math.floor(Number(body.amount || 0));
+
+  if (!username || amount <= 0) {
+    return new Response(JSON.stringify({ ok: false, message: "Thiếu username hoặc số tiền hợp lệ." }), {
+      status: 400,
+      headers: JSON_HEADERS
+    });
+  }
+
+  const newBalance = await addBalanceToStore(env, username, amount);
+
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      username,
+      added: amount,
+      balance: newBalance
+    }),
+    { status: 200, headers: JSON_HEADERS }
+  );
+}
+
+async function handleGetCompletedOrdersForBot(request, env) {
+  if (!checkAdminKey(request, env)) {
+    return new Response(JSON.stringify({ ok: false, message: "Unauthorized" }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  return new Response(
+    JSON.stringify({ ok: true, orders: memoryStore.completedQueue }),
+    { status: 200, headers: JSON_HEADERS }
+  );
+}
+
+async function handleAckCompletedOrder(request, env) {
+  if (!checkAdminKey(request, env)) {
+    return new Response(JSON.stringify({ ok: false, message: "Unauthorized" }), {
+      status: 401,
+      headers: JSON_HEADERS
+    });
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch (_) {}
+
+  const code = String(body.order_code || "").trim();
+  if (code) {
+    memoryStore.notifiedCodes[code] = true;
+    memoryStore.completedQueue = memoryStore.completedQueue.filter((item) => item.order_code !== code);
+    if (env?.SHOP_KV) {
+      await env.SHOP_KV.put(`notified_order:${code}`, "1");
+    }
+  }
+
+  return new Response(JSON.stringify({ ok: true }), { status: 200, headers: JSON_HEADERS });
 }
 
 async function forwardUpstreamJson(upstreamUrl, fetchInit) {
@@ -156,6 +363,8 @@ async function handleOrderCreateProxy(request, env) {
 
   const is120h = String(body.package_type || "").toLowerCase() === "120h" || Boolean(body.gamepass_id);
   const endpoint = is120h ? "/orders/robux-120h" : "/orders/robux-plus";
+  const packageLabel = resolvePackageLabel(body, is120h);
+  const purchasedAt = new Date().toISOString();
 
   const upstreamPayload = is120h
     ? {
@@ -170,15 +379,54 @@ async function handleOrderCreateProxy(request, env) {
         mode: body.mode || "auto"
       };
 
-  return forwardUpstreamJson(`${base}${endpoint}`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${token}`,
-      "Accept": "application/json",
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(upstreamPayload)
-  });
+  try {
+    const upstreamRes = await fetch(`${base}${endpoint}`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(upstreamPayload)
+    });
+
+    const text = await upstreamRes.text();
+    const contentType = upstreamRes.headers.get("content-type") || "application/json; charset=utf-8";
+
+    try {
+      const parsed = JSON.parse(text);
+      const orderObj = parsed?.order || parsed?.data || parsed;
+      const orderCode = String(orderObj?.order_code || orderObj?.code || "").trim();
+      if (orderCode) {
+        await saveOrderMeta(env, orderCode, {
+          package_label: packageLabel,
+          package_type: is120h ? "120h" : "plus",
+          price_vnd: Number(body.price_vnd || orderObj?.price || 0),
+          purchased_at: purchasedAt
+        });
+      }
+    } catch (_) {}
+
+    return new Response(text, {
+      status: upstreamRes.status,
+      headers: {
+        ...JSON_HEADERS,
+        "Content-Type": contentType
+      }
+    });
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        message: "Lỗi kết nối tới API nhà cung cấp.",
+        error: err?.message || String(err)
+      }),
+      {
+        status: 502,
+        headers: JSON_HEADERS
+      }
+    );
+  }
 }
 
 async function handleOrderStatusProxy(url, env) {
@@ -270,20 +518,13 @@ async function handleShouldCareWebhook(request, env) {
     timestamp: payload.timestamp || new Date().toISOString()
   };
 
-  // Nếu Worker có binding D1 (env.DB) và bảng orders, cập nhật kết quả đơn tại đây:
-  // if (env?.DB && normalizedResult.order_code) {
-  //   await env.DB.prepare(
-  //     `UPDATE orders SET status = ?, delivered_robux = ?, done_image = ?, cancel_reason = ?, result_message = ?, updated_at = ? WHERE order_code = ?`
-  //   ).bind(
-  //     normalizedResult.status,
-  //     normalizedResult.delivered_robux,
-  //     normalizedResult.done_image,
-  //     normalizedResult.cancel_reason,
-  //     normalizedResult.message,
-  //     normalizedResult.timestamp,
-  //     normalizedResult.order_code
-  //   ).run();
-  // }
+  const isCompleted =
+    String(normalizedResult.status).toLowerCase() === "completed" ||
+    String(normalizedResult.event).toLowerCase() === "order.completed";
+
+  if (isCompleted) {
+    await queueCompletedOrderForBot(env, normalizedResult);
+  }
 
   return new Response(
     JSON.stringify({
@@ -297,3 +538,4 @@ async function handleShouldCareWebhook(request, env) {
     }
   );
 }
+  
