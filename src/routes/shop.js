@@ -1,5 +1,6 @@
 import { jsonResponse, errorResponse } from "../utils/response.js";
 import { randomHex } from "../utils/crypto.js";
+import { callShouldcareCreateOrder } from "../utils/shouldcare.js";
 import { requireAuth } from "./auth.js";
 
 const ROBLOX_USER_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
@@ -41,8 +42,9 @@ export async function handleCreateOrder(request, env) {
     return errorResponse("Tên tài khoản Roblox không hợp lệ (3–20 ký tự chữ, số hoặc gạch dưới).", 400);
   }
 
+  // Lấy thêm delivery_type nếu bảng packages có cột này
   const pkg = await env.DB.prepare(
-    "SELECT id, name, robux_amount, price_vnd, is_active FROM packages WHERE id = ?"
+    "SELECT id, name, robux_amount, price_vnd, delivery_type, is_active FROM packages WHERE id = ?"
   ).bind(packageId).first();
 
   if (!pkg || Number(pkg.is_active) !== 1) {
@@ -86,7 +88,7 @@ export async function handleCreateOrder(request, env) {
 
   await env.DB.prepare(
     `INSERT INTO orders (order_code, user_id, package_id, roblox_username, robux_amount, price_vnd, status, note)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending', 'Chờ tích hợp API nhà cung cấp')`
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', 'Đang gửi đơn sang nhà cung cấp')`
   ).bind(orderCode, user.id, pkg.id, robloxUsername, robuxAmount, priceVnd).run();
 
   await env.DB.prepare(
@@ -101,18 +103,75 @@ export async function handleCreateOrder(request, env) {
     `Đặt mua ${robuxAmount} Robux cho ${robloxUsername}`
   ).run();
 
-  return jsonResponse({
-    ok: true,
-    message: "Tạo đơn hàng thành công (đang ở trạng thái chờ xử lý).",
-    order: {
-      order_code: orderCode,
-      roblox_username: robloxUsername,
+  // Gọi API nhà cung cấp shopshouldcare.com
+  try {
+    const providerResult = await callShouldcareCreateOrder(env, {
+      package_type: pkg.delivery_type || body.package_type,
+      gamepass_id: body.gamepass_id,
+      place_id: body.place_id,
+      supplier: body.supplier,
+      rate_id: body.rate_id,
+      mode: body.mode,
+      username: robloxUsername,
       robux_amount: robuxAmount,
-      price_vnd: priceVnd,
-      status: "pending"
-    },
-    balance: newBalance
-  }, 201);
+      idempotency_key: orderCode,
+      note: body.note || `Miyano Shop - ${orderCode}`
+    });
+
+    const finalStatus = providerResult.providerStatus || "processing";
+    const providerNote = providerResult.providerOrderCode
+      ? `NCC: ${providerResult.providerOrderCode}`
+      : "Đã gửi sang nhà cung cấp";
+
+    await env.DB.prepare(
+      `UPDATE orders
+       SET status = ?, note = ?
+       WHERE order_code = ?`
+    ).bind(finalStatus, providerNote, orderCode).run();
+
+    return jsonResponse({
+      ok: true,
+      message: "Tạo và gửi đơn hàng tới nhà cung cấp thành công.",
+      order: {
+        order_code: orderCode,
+        provider_order_code: providerResult.providerOrderCode,
+        roblox_username: robloxUsername,
+        robux_amount: robuxAmount,
+        price_vnd: priceVnd,
+        status: finalStatus
+      },
+      balance: newBalance
+    }, 201);
+  } catch (apiErr) {
+    const reason = (apiErr?.message || "Lỗi gọi API nhà cung cấp").slice(0, 180);
+
+    // Hoàn tiền lại vào ví nếu nhà cung cấp báo lỗi
+    await env.DB.prepare(
+      `UPDATE wallets
+       SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = ?`
+    ).bind(priceVnd, user.id).run();
+
+    await env.DB.prepare(
+      `UPDATE orders
+       SET status = 'failed', note = ?
+       WHERE order_code = ?`
+    ).bind(`Lỗi NCC: ${reason}`, orderCode).run();
+
+    await env.DB.prepare(
+      `INSERT INTO transactions (user_id, type, amount, balance_before, balance_after, reference_id, note)
+       VALUES (?, 'refund', ?, ?, ?, ?, ?)`
+    ).bind(
+      user.id,
+      priceVnd,
+      newBalance,
+      currentBalance,
+      orderCode,
+      `Hoàn tiền đơn lỗi ${orderCode}: ${reason}`
+    ).run();
+
+    return errorResponse(`Không thể xử lý đơn với nhà cung cấp: ${reason}`, 502);
+  }
 }
 
 export async function handleOrderHistory(request, env) {
@@ -134,4 +193,3 @@ export async function handleOrderHistory(request, env) {
     orders: results || []
   });
 }
-  
