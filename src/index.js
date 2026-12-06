@@ -818,4 +818,3 @@ async function handleShouldCareWebhook(request, env) {
     }
   );
 }
-  
