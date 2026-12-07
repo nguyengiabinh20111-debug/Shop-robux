@@ -6,3 +6,7 @@ compatibility_date = "2025-05-01"
 binding = "DB"
 database_name = "miyano-shop"
 database_id = "fe68534b-bfff-4ab9-a973-b789fd317290"
+
+[[kv_namespaces]]
+binding = "SHOP_KV"
+id = "62d175d16a104e47acc3ae38494e3993"
